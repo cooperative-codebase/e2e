@@ -538,3 +538,4 @@
 2026-12-04T05:05:30Z	success	full-smoke	47270015381
 2026-12-04T05:38:43Z	failure	full-smoke-sharded	47273629592
 2026-12-04T05:46:52Z	success	full-smoke-sharded	47275534158
+2026-12-04T05:53:17Z	cancelled	full-smoke	47276783681
