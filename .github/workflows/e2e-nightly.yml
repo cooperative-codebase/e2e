@@ -320,6 +320,9 @@ jobs:
       inputs.source_repository != ''
     runs-on: ubuntu-latest
     steps:
+      - name: Check out status script
+        uses: actions/checkout@v4
+
       - name: Post Forgejo commit status (e2e-playwright)
         env:
           FORGEJO_E2E_TOKEN: ${{ secrets.FORGEJO_E2E_TOKEN }}
@@ -334,15 +337,11 @@ jobs:
             success) STATE=success ;;
             *) STATE=failure ;;
           esac
-          curl -fsS -X POST \
-            "https://forgejo.cooperativecodebase.com/api/v1/repos/${REPO}/statuses/${SHA}" \
-            -H "Authorization: token ${FORGEJO_E2E_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d "$(jq -nc \
-              --arg state "${STATE}" \
-              --arg target_url "${RUN_URL}" \
-              --arg description "Playwright PR subset (${STATE})" \
-              '{state: $state, target_url: $target_url, description: $description, context: "e2e-playwright"}')"
+          chmod +x .github/scripts/ci-post-forgejo-commit-status.sh
+          # 429-safe retries (same as se-frontend ci-post-forgejo-commit-status / integration status fan-out).
+          .github/scripts/ci-post-forgejo-commit-status.sh \
+            "${REPO}" "${SHA}" "${STATE}" "e2e-playwright" \
+            "Playwright PR subset (${STATE})" "${RUN_URL}"
 
   record-run:
     needs: playwright-smoke
