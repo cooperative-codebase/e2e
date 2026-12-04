@@ -45,7 +45,7 @@ and uploads a source-only partner tarball. Shard and invite-rate jobs download t
 shards (`SE_E2E_SHARD_TOTAL`, default **4**; file lists in
 `se-frontend/scripts/e2e-nightly-shard-manifest.mjs`) plus a parallel
 `playwright-invite-rate-limit` job (`e2e/invite-rate/`, production invite limit). PR subset stays a
-single job. See `se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md` § Parallel CI shards.
+single job. See `se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md` § Parallel CI shards and § SQLite + threaded runserver.
 
 The test stack enables
 guest checkout with `SE_E2E_GUEST_CHECKOUT=1` before public rollout. This does not change
