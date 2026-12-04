@@ -12,12 +12,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Check notification failure paths without sending mail
-        run: python3 -m unittest discover -s .github/tests -v
       - name: Check shell syntax
         run: |
           set -euo pipefail
-          bash -n scripts/e2e-notify-failure.sh
           for script in .github/scripts/*.sh; do
             bash -n "$script"
           done

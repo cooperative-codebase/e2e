@@ -54,6 +54,18 @@ runs:
       uses: actions/setup-python@v5
       with:
         python-version-file: se-backend/.python-version
+        cache: poetry
+        cache-dependency-path: se-backend/poetry.lock
+
+    - name: Cache Poetry .venv and Playwright browsers
+      uses: actions/cache@v4
+      with:
+        path: |
+          se-backend/.venv
+          ~/.cache/ms-playwright
+        key: e2e-playwright-stack-${{ runner.os }}-${{ hashFiles('se-backend/poetry.lock', 'se-frontend/package-lock.json') }}
+        restore-keys: |
+          e2e-playwright-stack-${{ runner.os }}-
 
     - name: Install frontend and backend dependencies
       shell: bash
