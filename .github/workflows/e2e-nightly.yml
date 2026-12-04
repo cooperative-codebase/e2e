@@ -133,9 +133,36 @@ jobs:
             default_partner_branch="main"
           fi
 
-          requested_frontend="${FRONTEND_BRANCH_INPUT:-${default_partner_branch}}"
-          requested_backend="${BACKEND_BRANCH_INPUT:-${default_partner_branch}}"
-          requested_integration="${INTEGRATION_TESTS_BRANCH_INPUT:-${default_partner_branch}}"
+          pick_feature_branch() {
+            local candidate
+            for candidate in "${INTEGRATION_TESTS_BRANCH_INPUT}" "${FRONTEND_BRANCH_INPUT}" "${BACKEND_BRANCH_INPUT}"; do
+              if [[ -n "${candidate}" && "${candidate}" != "main" ]]; then
+                printf '%s\n' "${candidate}"
+                return
+              fi
+            done
+            printf '\n'
+          }
+
+          feature_branch="$(pick_feature_branch)"
+          if [[ -z "${feature_branch}" ]]; then
+            feature_branch="${default_partner_branch}"
+          fi
+
+          partner_branch_request() {
+            local input="$1"
+            if [[ -z "${input}" || "${input}" == "main" ]]; then
+              printf '%s\n' "${feature_branch}"
+            else
+              printf '%s\n' "${input}"
+            fi
+          }
+
+          requested_frontend="$(partner_branch_request "${FRONTEND_BRANCH_INPUT}")"
+          requested_backend="$(partner_branch_request "${BACKEND_BRANCH_INPUT}")"
+          requested_integration="$(partner_branch_request "${INTEGRATION_TESTS_BRANCH_INPUT}")"
+
+          echo "Polyrepo feature branch for partner resolve: ${feature_branch}"
           frontend_ref="$(resolve_branch se-frontend "${requested_frontend}")"
           backend_ref="$(resolve_branch se-backend "${requested_backend}")"
           integration_ref="$(resolve_branch se-integration-tests "${requested_integration}")"
