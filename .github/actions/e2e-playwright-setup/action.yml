@@ -1,0 +1,63 @@
+name: E2E Playwright stack setup
+description: Clone Forgejo marketplace repos, pre-cleanup ports, install Node/Python deps and Chromium.
+inputs:
+  forgejo_e2e_token:
+    description: OAuth token for shallow clones from Forgejo
+    required: true
+  e2e_workflow_branch:
+    description: Git ref of this e2e workflow repository
+    required: true
+  run_kind:
+    description: workflow_dispatch run_kind (empty on schedule)
+    required: false
+    default: ''
+  frontend_branch:
+    required: false
+    default: ''
+  backend_branch:
+    required: false
+    default: ''
+  integration_tests_branch:
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Clone E2E repositories from Forgejo
+      shell: bash
+      env:
+        FORGEJO_E2E_TOKEN: ${{ inputs.forgejo_e2e_token }}
+        E2E_WORKFLOW_BRANCH: ${{ inputs.e2e_workflow_branch }}
+        RUN_KIND: ${{ inputs.run_kind }}
+        FRONTEND_BRANCH_INPUT: ${{ inputs.frontend_branch }}
+        BACKEND_BRANCH_INPUT: ${{ inputs.backend_branch }}
+        INTEGRATION_TESTS_BRANCH_INPUT: ${{ inputs.integration_tests_branch }}
+      run: |
+        set -euo pipefail
+        chmod +x .github/scripts/e2e-ci-clone-forgejo-partners.sh
+        .github/scripts/e2e-ci-clone-forgejo-partners.sh
+
+    - name: Pre E2E stack cleanup
+      shell: bash
+      run: |
+        chmod +x .github/scripts/ci-e2e-stack-cleanup.sh
+        .github/scripts/ci-e2e-stack-cleanup.sh || true
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: se-frontend/.nvmrc
+        cache: npm
+        cache-dependency-path: se-frontend/package-lock.json
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version-file: se-backend/.python-version
+
+    - name: Install frontend and backend dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        chmod +x .github/scripts/e2e-ci-install-playwright-stack.sh
+        .github/scripts/e2e-ci-install-playwright-stack.sh
