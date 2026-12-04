@@ -1,6 +1,6 @@
 name: E2E Nightly (Playwright)
 
-# Public GitHub Actions runner for the se-frontend Playwright smoke suite.
+# Public GitHub Actions runner for the se-frontend Playwright E2E suite (e2e/nightly/).
 # Failure artifacts are copied to May First, never uploaded as GitHub artifacts.
 #
 # Parallelism: GitHub matrix jobs (each fresh SQLite + workers: 1), not Playwright workers>1.
@@ -19,7 +19,6 @@ on:
         options:
           - manual
           - merge
-          - notification-soak
           - pr-subset
       source_repository:
         description: Forgejo repository that requested a merge run.
@@ -44,52 +43,55 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: e2e-playwright-${{ github.event_name == 'schedule' && 'nightly' || inputs.run_kind == 'merge' && 'merge' || inputs.run_kind == 'pr-subset' && 'pr-subset' || 'manual' }}
   cancel-in-progress: ${{ inputs.run_kind == 'merge' || inputs.run_kind == 'pr-subset' }}
 
 env:
-  # Bump matrix.shard list below when raising parallel smoke jobs (SQLite per VM — not MF Postgres slots).
+  # Bump matrix.shard list below when raising parallel e2e jobs (SQLite per VM — not MF Postgres slots).
   SE_E2E_SHARD_TOTAL: "4"
 
 jobs:
-  playwright-notification-soak:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_kind == 'notification-soak'
+  # Warm actions/cache once before matrix jobs start. Parallel shards used to race on
+  # cache save (3–4 cold installs per run). Shards restore the same key after this job.
+  playwright-stack-prep:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - name: Check out E2E workflow and notification script
+      - name: Check out E2E workflow repo
         uses: actions/checkout@v4
 
-      - name: Verify notification failure handling without sending mail
-        run: python3 -m unittest discover -s .github/tests -v
+      - uses: ./.github/actions/e2e-playwright-setup
+        with:
+          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
+          e2e_workflow_branch: ${{ github.ref_name }}
+          run_kind: ${{ inputs.run_kind }}
+          frontend_branch: ${{ inputs.frontend_branch }}
+          backend_branch: ${{ inputs.backend_branch }}
+          integration_tests_branch: ${{ inputs.integration_tests_branch }}
 
-      - name: Controlled failure notification exercise
-        run: |
-          echo 'Controlled notification exercise: deliberately failing before private clones, browser tests or payments.'
-          exit 1
+      - name: Pack partner repos for matrix jobs
+        run: bash .github/scripts/e2e-ci-pack-partner-repos.sh
 
-      - name: Send authorized failure email through existing May First transport
-        if: failure() && (github.ref_name == 'main' || inputs.run_kind == 'notification-soak') && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
-        env:
-          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
-          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
-          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
-          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          NOTIFICATION_SOAK: "1"
-        run: bash .github/scripts/e2e-ci-send-failure-email.sh
+      - name: Upload partner repos artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-partner-repos
+          retention-days: 1
+          path: e2e-partner-repos.tar.gz
 
   playwright-pr-subset:
     if: github.event_name == 'workflow_dispatch' && inputs.run_kind == 'pr-subset'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Check out E2E workflow and notification script
+      - name: Check out E2E workflow repo
         uses: actions/checkout@v4
-
-      - name: Verify notification failure handling without sending mail
-        run: python3 -m unittest discover -s .github/tests -v
 
       - uses: ./.github/actions/e2e-playwright-setup
         with:
@@ -132,37 +134,42 @@ jobs:
           MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
         run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
 
-  playwright-smoke:
+  playwright-e2e:
+    needs: playwright-stack-prep
     if: >-
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' &&
-        inputs.run_kind != 'pr-subset' &&
-        inputs.run_kind != 'notification-soak')
+      (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
     # Job names cannot use the workflow env context — keep "4" in sync with matrix.shard + SE_E2E_SHARD_TOTAL.
-    name: playwright-smoke (shard ${{ matrix.shard }}/4)
+    name: playwright-e2e (shard ${{ matrix.shard }}/4)
     steps:
-      - name: Check out E2E workflow and notification script
+      - name: Check out E2E workflow repo
         uses: actions/checkout@v4
 
-      - name: Verify notification failure handling without sending mail
-        run: python3 -m unittest discover -s .github/tests -v
+      - name: Download partner repos from stack prep
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-partner-repos
+
+      - name: Extract partner repos
+        run: bash .github/scripts/e2e-ci-unpack-partner-repos.sh
 
       - uses: ./.github/actions/e2e-playwright-setup
         with:
-          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
           e2e_workflow_branch: ${{ github.ref_name }}
           run_kind: ${{ inputs.run_kind }}
           frontend_branch: ${{ inputs.frontend_branch }}
           backend_branch: ${{ inputs.backend_branch }}
           integration_tests_branch: ${{ inputs.integration_tests_branch }}
+          partner_repos_skip_clone: 'true'
+          enable_npm_setup_cache: 'false'
 
-      - name: Run Playwright smoke shard
+      - name: Run Playwright e2e shard
         working-directory: se-frontend
         env:
           CI: true
@@ -180,7 +187,7 @@ jobs:
           SE_INTEGRATION_TESTS_DIR: ${{ github.workspace }}/se-integration-tests
         run: |
           set -euo pipefail
-          npm run test:e2e:smoke -- --shard="${{ matrix.shard }}/${{ env.SE_E2E_SHARD_TOTAL }}"
+          npm run test:e2e:shard -- "${{ matrix.shard }}"
 
       - name: Record merge trigger provenance
         if: inputs.run_kind == 'merge' && matrix.shard == 1
@@ -201,50 +208,45 @@ jobs:
           MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
           MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
           MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          ARTIFACT_LABEL: smoke-shard-${{ matrix.shard }}
+          ARTIFACT_LABEL: e2e-shard-${{ matrix.shard }}
         run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
 
-      - name: Send authorized failure email through existing May First transport
-        if: failure() && matrix.shard == 1 && github.ref_name == 'main' && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
-        env:
-          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
-          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
-          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
-          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          NOTIFICATION_SOAK: "0"
-        run: bash .github/scripts/e2e-ci-send-failure-email.sh
-
-  playwright-slow-invite-rate:
+  playwright-invite-rate-limit:
+    needs: playwright-stack-prep
     if: >-
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' &&
-        inputs.run_kind != 'pr-subset' &&
-        inputs.run_kind != 'notification-soak')
+      (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - name: Check out E2E workflow and notification script
+      - name: Check out E2E workflow repo
         uses: actions/checkout@v4
 
-      - name: Verify notification failure handling without sending mail
-        run: python3 -m unittest discover -s .github/tests -v
+      - name: Download partner repos from stack prep
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-partner-repos
+
+      - name: Extract partner repos
+        run: bash .github/scripts/e2e-ci-unpack-partner-repos.sh
 
       - uses: ./.github/actions/e2e-playwright-setup
         with:
-          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
           e2e_workflow_branch: ${{ github.ref_name }}
           run_kind: ${{ inputs.run_kind }}
           frontend_branch: ${{ inputs.frontend_branch }}
           backend_branch: ${{ inputs.backend_branch }}
           integration_tests_branch: ${{ inputs.integration_tests_branch }}
+          partner_repos_skip_clone: 'true'
+          enable_npm_setup_cache: 'false'
 
-      - name: Run Playwright slow invite-rate job
+      - name: Run Playwright invite-rate limit job
         working-directory: se-frontend
         env:
           CI: true
           SE_E2E_STRIPE: "1"
           SE_E2E_GUEST_CHECKOUT: "0"
-          SE_E2E_SLOW_JOB: "1"
+          SE_E2E_INVITE_RATE_JOB: "1"
           ORG_INVITE_EMAIL_RATE_LIMIT_MAX: "10"
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
@@ -256,7 +258,7 @@ jobs:
           MARKETPLACE_PLATFORM_FEE_BPS: "500"
           SE_BACKEND_DIR: ${{ github.workspace }}/se-backend
           SE_INTEGRATION_TESTS_DIR: ${{ github.workspace }}/se-integration-tests
-        run: npm run test:e2e:slow
+        run: npm run test:e2e:invite-rate
 
       - name: Post E2E stack cleanup
         if: always()
@@ -270,41 +272,29 @@ jobs:
           MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
           MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
           MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          ARTIFACT_LABEL: slow-invite-rate
+          ARTIFACT_LABEL: invite-rate-limit
         run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
-
-      - name: Send authorized failure email through existing May First transport
-        if: failure() && github.ref_name == 'main' && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
-        env:
-          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
-          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
-          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
-          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          NOTIFICATION_SOAK: "0"
-        run: bash .github/scripts/e2e-ci-send-failure-email.sh
 
   e2e-aggregate:
     needs:
-      - playwright-smoke
-      - playwright-slow-invite-rate
+      - playwright-e2e
+      - playwright-invite-rate-limit
     if: >-
       always() &&
       (github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' &&
-          inputs.run_kind != 'pr-subset' &&
-          inputs.run_kind != 'notification-soak'))
+        (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset'))
     runs-on: ubuntu-latest
     steps:
-      - name: Require smoke shards and slow job green
+      - name: Require e2e shards and invite-rate job green
         env:
-          SMOKE: ${{ needs.playwright-smoke.result }}
-          SLOW: ${{ needs.playwright-slow-invite-rate.result }}
+          E2E: ${{ needs.playwright-e2e.result }}
+          INVITE_RATE: ${{ needs.playwright-invite-rate-limit.result }}
         run: |
           set -euo pipefail
-          echo "playwright-smoke: ${SMOKE}"
-          echo "playwright-slow-invite-rate: ${SLOW}"
-          if [[ "${SMOKE}" != "success" || "${SLOW}" != "success" ]]; then
-            echo "::error::E2E aggregate failed (smoke=${SMOKE}, slow=${SLOW})."
+          echo "playwright-e2e: ${E2E}"
+          echo "playwright-invite-rate-limit: ${INVITE_RATE}"
+          if [[ "${E2E}" != "success" || "${INVITE_RATE}" != "success" ]]; then
+            echo "::error::E2E aggregate failed (e2e=${E2E}, invite-rate=${INVITE_RATE})."
             exit 1
           fi
 
@@ -344,9 +334,7 @@ jobs:
     if: >-
       always() &&
       (github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' &&
-          inputs.run_kind != 'pr-subset' &&
-          inputs.run_kind != 'notification-soak'))
+        (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -359,7 +347,7 @@ jobs:
       - name: Append run log and push
         env:
           RUN_RESULT: ${{ needs.e2e-aggregate.result }}
-          SMOKE_SCOPE: full-smoke-sharded
+          SMOKE_SCOPE: full-e2e-sharded
         run: |
           set -euo pipefail
           git pull --ff-only origin main

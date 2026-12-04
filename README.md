@@ -38,9 +38,13 @@ build, but no Ubuntu 26.04 build. Before upgrading the runner image, check that
 the backend's pinned Python version is available for it in the
 [setup-python version manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json).
 
-Nightly and merge-triggered Playwright smoke for `se-frontend` run as a **matrix** of
-`playwright-smoke` shards (`SE_E2E_SHARD_TOTAL`, default **4**) plus a parallel
-`playwright-slow-invite-rate` job (`e2e/slow/`, production invite limit). PR subset stays a
+Nightly and merge-triggered Playwright E2E for `se-frontend` run as a **matrix** of
+`playwright-stack-prep` clones Forgejo partners once, installs deps, warms `actions/cache`,
+and uploads a source-only partner tarball. Shard and invite-rate jobs download that artifact
+(skipping re-clone) and restore the same cache key. Then `playwright-e2e`
+shards (`SE_E2E_SHARD_TOTAL`, default **4**; file lists in
+`se-frontend/scripts/e2e-nightly-shard-manifest.mjs`) plus a parallel
+`playwright-invite-rate-limit` job (`e2e/invite-rate/`, production invite limit). PR subset stays a
 single job. See `se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md` § Parallel CI shards.
 
 The test stack enables
@@ -49,7 +53,7 @@ production or Early Access flags. Guest confirmation/recovery cases are independ
 fails on missing guest/Stripe configuration, and a test that passes only on retry still
 fails the run (`failOnFlakyTests`).
 
-After the full enabled smoke suite, a fresh guest-disabled build verifies the signed-out
+After the full enabled nightly suite, a fresh guest-disabled build verifies the signed-out
 checkout gate. Both runs must pass.
 
 For a manual dispatch, the selected E2E workflow branch is also requested from
@@ -67,19 +71,9 @@ inputs) and clones each Forgejo repo on that branch when it exists, else `main`.
 auth, auth-redirects, checkout). Posts final commit status `e2e-playwright` on the PR head via
 Forgejo API (does not append `run-log.md`).
 
-### Failure email (`#603` / #416 A3)
-
-On failed **main** runs (partner branches empty or `main`), the workflow pipes
-`scripts/e2e-notify-failure.sh` to the existing May First artifact host so `mail(1)`
-submits through the site formatter. Recipient: **`aaron@cooperativecodebase.com`** (debug
-soak per #416).
-
-**Controlled verification:** `workflow_dispatch` with `run_kind` = **`notification-soak`**
-fails before Forgejo clones or Playwright; use an E2E workflow branch that includes the
-notify hook. Leave partner branch inputs empty. Record run URL and log excerpt in
-`se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md`.
-
-PR workflow `check-controls.yml` runs `test_e2e_notify.py` (stub `mail`, no delivery).
+Failed runs rely on **GitHub Actions notifications** (watch the `e2e` repo). Failure
+Playwright traces still copy to the May First artifact path on job failure (see workflow
+`Copy failure artifacts` steps).
 
 ## Renovate batch land (`renovate-land.yml`)
 

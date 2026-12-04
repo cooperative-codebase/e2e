@@ -60,28 +60,19 @@ if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${RUN_KIND}" == "merge" || "${RUN
   default_partner_branch="main"
 fi
 
-pick_feature_branch() {
-  local candidate
-  for candidate in "${INTEGRATION_TESTS_BRANCH_INPUT}" "${FRONTEND_BRANCH_INPUT}" "${BACKEND_BRANCH_INPUT}"; do
-    if [[ -n "${candidate}" && "${candidate}" != "main" ]]; then
-      printf '%s\n' "${candidate}"
-      return
-    fi
-  done
-  printf '\n'
-}
-
-feature_branch="$(pick_feature_branch)"
-if [[ -z "${feature_branch}" ]]; then
-  feature_branch="${default_partner_branch}"
-fi
-
+# Empty workflow input = use the selected E2E workflow branch (manual dispatch), not another
+# repo's explicit branch. See e2e-nightly.yml input descriptions. resolve_branch() falls back
+# to main when that branch does not exist on a given repo.
 partner_branch_request() {
   local input="$1"
-  if [[ -z "${input}" || "${input}" == "main" ]]; then
-    printf '%s\n' "${feature_branch}"
-  else
+  if [[ -n "${input}" ]]; then
     printf '%s\n' "${input}"
+    return
+  fi
+  if [[ -n "${default_partner_branch}" ]]; then
+    printf '%s\n' "${default_partner_branch}"
+  else
+    printf 'main\n'
   fi
 }
 
@@ -89,7 +80,7 @@ requested_frontend="$(partner_branch_request "${FRONTEND_BRANCH_INPUT}")"
 requested_backend="$(partner_branch_request "${BACKEND_BRANCH_INPUT}")"
 requested_integration="$(partner_branch_request "${INTEGRATION_TESTS_BRANCH_INPUT}")"
 
-echo "Polyrepo feature branch for partner resolve: ${feature_branch}"
+echo "Default partner branch when input empty: ${default_partner_branch:-main}"
 frontend_ref="$(resolve_branch se-frontend "${requested_frontend}")"
 backend_ref="$(resolve_branch se-backend "${requested_backend}")"
 integration_ref="$(resolve_branch se-integration-tests "${requested_integration}")"
