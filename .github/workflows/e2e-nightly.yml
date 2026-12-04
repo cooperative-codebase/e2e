@@ -43,6 +43,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: e2e-playwright-${{ github.event_name == 'schedule' && 'nightly' || inputs.run_kind == 'merge' && 'merge' || inputs.run_kind == 'pr-subset' && 'pr-subset' || 'manual' }}
@@ -53,6 +54,37 @@ env:
   SE_E2E_SHARD_TOTAL: "4"
 
 jobs:
+  # Warm actions/cache once before matrix jobs start. Parallel shards used to race on
+  # cache save (3–4 cold installs per run). Shards restore the same key after this job.
+  playwright-stack-prep:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out E2E workflow repo
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/e2e-playwright-setup
+        with:
+          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
+          e2e_workflow_branch: ${{ github.ref_name }}
+          run_kind: ${{ inputs.run_kind }}
+          frontend_branch: ${{ inputs.frontend_branch }}
+          backend_branch: ${{ inputs.backend_branch }}
+          integration_tests_branch: ${{ inputs.integration_tests_branch }}
+
+      - name: Pack partner repos for matrix jobs
+        run: bash .github/scripts/e2e-ci-pack-partner-repos.sh
+
+      - name: Upload partner repos artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-partner-repos
+          retention-days: 1
+          path: e2e-partner-repos.tar.gz
+
   playwright-pr-subset:
     if: github.event_name == 'workflow_dispatch' && inputs.run_kind == 'pr-subset'
     runs-on: ubuntu-24.04
@@ -103,6 +135,7 @@ jobs:
         run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
 
   playwright-e2e:
+    needs: playwright-stack-prep
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
@@ -118,14 +151,23 @@ jobs:
       - name: Check out E2E workflow repo
         uses: actions/checkout@v4
 
+      - name: Download partner repos from stack prep
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-partner-repos
+
+      - name: Extract partner repos
+        run: bash .github/scripts/e2e-ci-unpack-partner-repos.sh
+
       - uses: ./.github/actions/e2e-playwright-setup
         with:
-          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
           e2e_workflow_branch: ${{ github.ref_name }}
           run_kind: ${{ inputs.run_kind }}
           frontend_branch: ${{ inputs.frontend_branch }}
           backend_branch: ${{ inputs.backend_branch }}
           integration_tests_branch: ${{ inputs.integration_tests_branch }}
+          partner_repos_skip_clone: 'true'
+          enable_npm_setup_cache: 'false'
 
       - name: Run Playwright e2e shard
         working-directory: se-frontend
@@ -170,6 +212,7 @@ jobs:
         run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
 
   playwright-invite-rate-limit:
+    needs: playwright-stack-prep
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.run_kind != 'pr-subset')
@@ -179,14 +222,23 @@ jobs:
       - name: Check out E2E workflow repo
         uses: actions/checkout@v4
 
+      - name: Download partner repos from stack prep
+        uses: actions/download-artifact@v4
+        with:
+          name: e2e-partner-repos
+
+      - name: Extract partner repos
+        run: bash .github/scripts/e2e-ci-unpack-partner-repos.sh
+
       - uses: ./.github/actions/e2e-playwright-setup
         with:
-          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
           e2e_workflow_branch: ${{ github.ref_name }}
           run_kind: ${{ inputs.run_kind }}
           frontend_branch: ${{ inputs.frontend_branch }}
           backend_branch: ${{ inputs.backend_branch }}
           integration_tests_branch: ${{ inputs.integration_tests_branch }}
+          partner_repos_skip_clone: 'true'
+          enable_npm_setup_cache: 'false'
 
       - name: Run Playwright invite-rate limit job
         working-directory: se-frontend

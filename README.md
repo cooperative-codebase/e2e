@@ -39,7 +39,10 @@ the backend's pinned Python version is available for it in the
 [setup-python version manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json).
 
 Nightly and merge-triggered Playwright E2E for `se-frontend` run as a **matrix** of
-`playwright-e2e` shards (`SE_E2E_SHARD_TOTAL`, default **4**; file lists in
+`playwright-stack-prep` clones Forgejo partners once, installs deps, warms `actions/cache`,
+and uploads a source-only partner tarball. Shard and invite-rate jobs download that artifact
+(skipping re-clone) and restore the same cache key. Then `playwright-e2e`
+shards (`SE_E2E_SHARD_TOTAL`, default **4**; file lists in
 `se-frontend/scripts/e2e-nightly-shard-manifest.mjs`) plus a parallel
 `playwright-invite-rate-limit` job (`e2e/invite-rate/`, production invite limit). PR subset stays a
 single job. See `se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md` § Parallel CI shards.

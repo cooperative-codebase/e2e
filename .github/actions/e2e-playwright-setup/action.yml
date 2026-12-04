@@ -2,8 +2,9 @@ name: E2E Playwright stack setup
 description: Clone Forgejo marketplace repos, pre-cleanup ports, install Node/Python deps and Chromium.
 inputs:
   forgejo_e2e_token:
-    description: OAuth token for shallow clones from Forgejo
-    required: true
+    description: OAuth token for shallow clones from Forgejo (omit when partner_repos_skip_clone)
+    required: false
+    default: ''
   e2e_workflow_branch:
     description: Git ref of this e2e workflow repository
     required: true
@@ -20,10 +21,19 @@ inputs:
   integration_tests_branch:
     required: false
     default: ''
+  partner_repos_skip_clone:
+    description: Partner trees already on disk (from stack-prep artifact)
+    required: false
+    default: 'false'
+  enable_npm_setup_cache:
+    description: Use actions/setup-node npm cache (disable when node_modules restored from stack cache)
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
     - name: Clone E2E repositories from Forgejo
+      if: inputs.partner_repos_skip_clone != 'true'
       shell: bash
       env:
         FORGEJO_E2E_TOKEN: ${{ inputs.forgejo_e2e_token }}
@@ -34,8 +44,18 @@ runs:
         INTEGRATION_TESTS_BRANCH_INPUT: ${{ inputs.integration_tests_branch }}
       run: |
         set -euo pipefail
+        : "${FORGEJO_E2E_TOKEN:?FORGEJO_E2E_TOKEN is required when cloning partner repos}"
         chmod +x .github/scripts/e2e-ci-clone-forgejo-partners.sh
         .github/scripts/e2e-ci-clone-forgejo-partners.sh
+
+    - name: Verify partner repos present
+      if: inputs.partner_repos_skip_clone == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -f se-frontend/package.json
+        test -f se-backend/pyproject.toml
+        test -d se-integration-tests
 
     - name: Pre E2E stack cleanup
       shell: bash
@@ -43,29 +63,40 @@ runs:
         chmod +x .github/scripts/ci-e2e-stack-cleanup.sh
         .github/scripts/ci-e2e-stack-cleanup.sh || true
 
-    - name: Set up Node
+    - name: Cache stack dependencies
+      id: stack_cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          se-backend/.venv
+          se-frontend/node_modules
+          ~/.cache/ms-playwright
+        key: e2e-playwright-stack-${{ runner.os }}-${{ hashFiles('se-backend/poetry.lock', 'se-frontend/package-lock.json') }}
+        restore-keys: |
+          e2e-playwright-stack-${{ runner.os }}-
+
+    - name: Set up Node (npm cache)
+      if: inputs.enable_npm_setup_cache == 'true'
       uses: actions/setup-node@v4
       with:
         node-version-file: se-frontend/.nvmrc
         cache: npm
         cache-dependency-path: se-frontend/package-lock.json
 
+    - name: Set up Node
+      if: inputs.enable_npm_setup_cache != 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version-file: se-frontend/.nvmrc
+
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version-file: se-backend/.python-version
 
-    - name: Cache Poetry .venv and Playwright browsers
-      uses: actions/cache@v4
-      with:
-        path: |
-          se-backend/.venv
-          ~/.cache/ms-playwright
-        key: e2e-playwright-stack-${{ runner.os }}-${{ hashFiles('se-backend/poetry.lock', 'se-frontend/package-lock.json') }}
-        restore-keys: |
-          e2e-playwright-stack-${{ runner.os }}-
-
     - name: Install frontend and backend dependencies
+      env:
+        E2E_STACK_CACHE_HIT: ${{ steps.stack_cache.outputs.cache-hit }}
       shell: bash
       run: |
         set -euo pipefail
