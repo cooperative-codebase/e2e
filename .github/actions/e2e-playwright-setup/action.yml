@@ -54,8 +54,6 @@ runs:
       uses: actions/setup-python@v5
       with:
         python-version-file: se-backend/.python-version
-        cache: poetry
-        cache-dependency-path: se-backend/poetry.lock
 
     - name: Cache Poetry .venv and Playwright browsers
       uses: actions/cache@v4
