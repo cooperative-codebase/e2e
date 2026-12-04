@@ -66,6 +66,12 @@ if (!/SE_E2E_SHARD_TOTAL/.test(text)) {
   errors.push('workflow env must define SE_E2E_SHARD_TOTAL.');
 }
 
+if (/^\s*name:.*\$\{\{\s*env\./m.test(text)) {
+  errors.push(
+    'job name: must not use ${{ env.* }} — GitHub rejects env in job names; hardcode shard count next to matrix.shard.'
+  );
+}
+
 if (errors.length === 0) {
   console.log('e2e-lint-nightly-workflow: OK');
   process.exit(0);
