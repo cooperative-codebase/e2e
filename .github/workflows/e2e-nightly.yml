@@ -144,7 +144,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    name: playwright-smoke (${{ matrix.shard }}/${{ env.SE_E2E_SHARD_TOTAL }})
+    # Job names cannot use the workflow env context — keep "4" in sync with matrix.shard + SE_E2E_SHARD_TOTAL.
+    name: playwright-smoke (shard ${{ matrix.shard }}/4)
     steps:
       - name: Check out E2E workflow and notification script
         uses: actions/checkout@v4
