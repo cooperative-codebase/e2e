@@ -2,6 +2,9 @@ name: E2E Nightly (Playwright)
 
 # Public GitHub Actions runner for the se-frontend Playwright smoke suite.
 # Failure artifacts are copied to May First, never uploaded as GitHub artifacts.
+#
+# Parallelism: GitHub matrix jobs (each fresh SQLite + workers: 1), not Playwright workers>1.
+# See se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md § Parallel CI shards.
 
 on:
   schedule:
@@ -43,17 +46,18 @@ permissions:
   contents: read
 
 concurrency:
-  # Merge-triggered runs supersede one another. Scheduled nightlies remain
-  # independent, so a nearby merge cannot cancel the nightly health check.
   group: e2e-playwright-${{ github.event_name == 'schedule' && 'nightly' || inputs.run_kind == 'merge' && 'merge' || inputs.run_kind == 'pr-subset' && 'pr-subset' || 'manual' }}
   cancel-in-progress: ${{ inputs.run_kind == 'merge' || inputs.run_kind == 'pr-subset' }}
 
+env:
+  # Bump matrix.shard list below when raising parallel smoke jobs (SQLite per VM — not MF Postgres slots).
+  SE_E2E_SHARD_TOTAL: "4"
+
 jobs:
-  playwright-smoke:
-    # Python 3.13.5 from se-backend/.python-version has no Ubuntu 26.04 build.
-    # Keep this image compatible with the backend pin when upgrading the runner.
+  playwright-notification-soak:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_kind == 'notification-soak'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.run_kind == 'pr-subset' && 20 || 30 }}
+    timeout-minutes: 10
     steps:
       - name: Check out E2E workflow and notification script
         uses: actions/checkout@v4
@@ -62,156 +66,41 @@ jobs:
         run: python3 -m unittest discover -s .github/tests -v
 
       - name: Controlled failure notification exercise
-        if: inputs.run_kind == 'notification-soak'
         run: |
           echo 'Controlled notification exercise: deliberately failing before private clones, browser tests or payments.'
           exit 1
 
-      - name: Clone E2E repositories from Forgejo
+      - name: Send authorized failure email through existing May First transport
+        if: failure() && (github.ref_name == 'main' || inputs.run_kind == 'notification-soak') && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
         env:
-          FORGEJO_E2E_TOKEN: ${{ secrets.FORGEJO_E2E_TOKEN }}
-          E2E_WORKFLOW_BRANCH: ${{ github.ref_name }}
-          RUN_KIND: ${{ inputs.run_kind }}
-          FRONTEND_BRANCH_INPUT: ${{ inputs.frontend_branch }}
-          BACKEND_BRANCH_INPUT: ${{ inputs.backend_branch }}
-          INTEGRATION_TESTS_BRANCH_INPUT: ${{ inputs.integration_tests_branch }}
-        run: |
-          set -euo pipefail
-          : "${FORGEJO_E2E_TOKEN:?FORGEJO_E2E_TOKEN secret is required}"
+          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
+          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
+          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
+          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
+          NOTIFICATION_SOAK: "1"
+        run: bash .github/scripts/e2e-ci-send-failure-email.sh
 
-          repo_url() {
-            local repo="$1"
-            printf 'https://oauth2:%s@forgejo.cooperativecodebase.com/cooperative-codebase/%s.git' \
-              "${FORGEJO_E2E_TOKEN}" "${repo}"
-          }
+  playwright-pr-subset:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_kind == 'pr-subset'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out E2E workflow and notification script
+        uses: actions/checkout@v4
 
-          resolve_branch() {
-            local repo="$1" requested="$2" url status
-            if [[ -z "${requested}" || "${requested}" == "main" ]]; then
-              printf 'main\n'
-              return
-            fi
+      - name: Verify notification failure handling without sending mail
+        run: python3 -m unittest discover -s .github/tests -v
 
-            url="$(repo_url "${repo}")"
-            set +e
-            git -c credential.helper= ls-remote --exit-code --heads \
-              "${url}" "refs/heads/${requested}" >/dev/null 2>&1
-            status=$?
-            set -e
-
-            case "${status}" in
-              0)
-                printf '%s\n' "${requested}"
-                ;;
-              2)
-                echo "::notice title=Partner branch lookup::Branch ${requested} not found on ${repo}; using main." >&2
-                printf 'main\n'
-                ;;
-              *)
-                echo "::error title=Partner branch lookup::Could not resolve ${repo}/${requested}; git ls-remote exited ${status}." >&2
-                return "${status}"
-                ;;
-            esac
-          }
-
-          resolve_head_sha() {
-            local repo="$1" ref="$2" url sha
-            url="$(repo_url "${repo}")"
-            sha="$(
-              git -c credential.helper= ls-remote "${url}" "refs/heads/${ref}" \
-                | awk 'NR==1 { print $1; exit }'
-            )"
-            if [[ -z "${sha}" ]]; then
-              echo "::error title=Partner branch lookup::No commit for ${repo}/${ref}." >&2
-              return 1
-            fi
-            printf '%s\n' "${sha}"
-          }
-
-          default_partner_branch="${E2E_WORKFLOW_BRANCH}"
-          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${RUN_KIND}" == "merge" || "${RUN_KIND}" == "pr-subset" ]]; then
-            default_partner_branch="main"
-          fi
-
-          pick_feature_branch() {
-            local candidate
-            for candidate in "${INTEGRATION_TESTS_BRANCH_INPUT}" "${FRONTEND_BRANCH_INPUT}" "${BACKEND_BRANCH_INPUT}"; do
-              if [[ -n "${candidate}" && "${candidate}" != "main" ]]; then
-                printf '%s\n' "${candidate}"
-                return
-              fi
-            done
-            printf '\n'
-          }
-
-          feature_branch="$(pick_feature_branch)"
-          if [[ -z "${feature_branch}" ]]; then
-            feature_branch="${default_partner_branch}"
-          fi
-
-          partner_branch_request() {
-            local input="$1"
-            if [[ -z "${input}" || "${input}" == "main" ]]; then
-              printf '%s\n' "${feature_branch}"
-            else
-              printf '%s\n' "${input}"
-            fi
-          }
-
-          requested_frontend="$(partner_branch_request "${FRONTEND_BRANCH_INPUT}")"
-          requested_backend="$(partner_branch_request "${BACKEND_BRANCH_INPUT}")"
-          requested_integration="$(partner_branch_request "${INTEGRATION_TESTS_BRANCH_INPUT}")"
-
-          echo "Polyrepo feature branch for partner resolve: ${feature_branch}"
-          frontend_ref="$(resolve_branch se-frontend "${requested_frontend}")"
-          backend_ref="$(resolve_branch se-backend "${requested_backend}")"
-          integration_ref="$(resolve_branch se-integration-tests "${requested_integration}")"
-          frontend_sha="$(resolve_head_sha se-frontend "${frontend_ref}")"
-          backend_sha="$(resolve_head_sha se-backend "${backend_ref}")"
-          integration_sha="$(resolve_head_sha se-integration-tests "${integration_ref}")"
-
-          echo "Resolved Forgejo partner refs (branch @ commit):"
-          echo "  se-frontend: ${frontend_ref} @ ${frontend_sha}"
-          echo "  se-backend: ${backend_ref} @ ${backend_sha}"
-          echo "  se-integration-tests: ${integration_ref} @ ${integration_sha}"
-
-          clone_repo() {
-            local repo="$1" ref="$2"
-            git -c credential.helper= clone --depth 1 --branch "${ref}" \
-              "$(repo_url "${repo}")" \
-              "${repo}"
-          }
-          clone_repo se-frontend "${frontend_ref}"
-          clone_repo se-backend "${backend_ref}"
-          clone_repo se-integration-tests "${integration_ref}"
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: ./.github/actions/e2e-playwright-setup
         with:
-          node-version-file: se-frontend/.nvmrc
-          cache: npm
-          cache-dependency-path: se-frontend/package-lock.json
+          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
+          e2e_workflow_branch: ${{ github.ref_name }}
+          run_kind: ${{ inputs.run_kind }}
+          frontend_branch: ${{ inputs.frontend_branch }}
+          backend_branch: ${{ inputs.backend_branch }}
+          integration_tests_branch: ${{ inputs.integration_tests_branch }}
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: se-backend/.python-version
-
-      - name: Install frontend and backend dependencies
-        run: |
-          set -euo pipefail
-          npm ci --prefix se-frontend --no-audit --no-fund
-          python3 -m pip install --user -r se-backend/requirements.txt
-          (
-            cd se-backend
-            poetry install --no-interaction
-          )
-
-      - name: Install Playwright Chromium
-        working-directory: se-frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Run Playwright E2E smoke
+      - name: Run Playwright PR gate subset
         working-directory: se-frontend
         env:
           CI: true
@@ -227,23 +116,11 @@ jobs:
           MARKETPLACE_PLATFORM_FEE_BPS: "500"
           SE_BACKEND_DIR: ${{ github.workspace }}/se-backend
           SE_INTEGRATION_TESTS_DIR: ${{ github.workspace }}/se-integration-tests
-          RUN_KIND: ${{ inputs.run_kind }}
-        run: |
-          set -euo pipefail
-          if [[ "${RUN_KIND}" == "pr-subset" ]]; then
-            npm run test:e2e:pr-gate
-          else
-            npm run test:e2e
-          fi
+        run: npm run test:e2e:pr-gate
 
-      - name: Record merge trigger provenance
-        if: inputs.run_kind == 'merge'
-        env:
-          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-        run: |
-          set -euo pipefail
-          printf 'Merge-triggered by %s at %s\n' "$SOURCE_REPOSITORY" "$SOURCE_SHA"
+      - name: Post E2E stack cleanup
+        if: always()
+        run: .github/scripts/ci-e2e-stack-cleanup.sh || true
 
       - name: Copy failure artifacts to May First
         if: failure()
@@ -253,66 +130,186 @@ jobs:
           MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
           MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
           MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
+        run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
+
+  playwright-smoke:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+        inputs.run_kind != 'pr-subset' &&
+        inputs.run_kind != 'notification-soak')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # Job names cannot use the workflow env context — keep "4" in sync with matrix.shard + SE_E2E_SHARD_TOTAL.
+    name: playwright-smoke (shard ${{ matrix.shard }}/4)
+    steps:
+      - name: Check out E2E workflow and notification script
+        uses: actions/checkout@v4
+
+      - name: Verify notification failure handling without sending mail
+        run: python3 -m unittest discover -s .github/tests -v
+
+      - uses: ./.github/actions/e2e-playwright-setup
+        with:
+          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
+          e2e_workflow_branch: ${{ github.ref_name }}
+          run_kind: ${{ inputs.run_kind }}
+          frontend_branch: ${{ inputs.frontend_branch }}
+          backend_branch: ${{ inputs.backend_branch }}
+          integration_tests_branch: ${{ inputs.integration_tests_branch }}
+
+      - name: Run Playwright smoke shard
+        working-directory: se-frontend
+        env:
+          CI: true
+          SE_E2E_STRIPE: "1"
+          SE_E2E_GUEST_CHECKOUT: "0"
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          SE_E2E_BACKEND_PORT: "8021"
+          SE_E2E_BACKEND_URL: http://127.0.0.1:8021
+          VITE_API_BASE_URL: http://127.0.0.1:8021
+          DEMO_SEED_PASSWORD: ${{ secrets.DEMO_SEED_PASSWORD }}
+          MARKETPLACE_PLATFORM_FEE_BPS: "500"
+          SE_BACKEND_DIR: ${{ github.workspace }}/se-backend
+          SE_INTEGRATION_TESTS_DIR: ${{ github.workspace }}/se-integration-tests
         run: |
           set -euo pipefail
-          : "${MAY_FIRST_AUTH_URL:?MAY_FIRST_ARTIFACT_AUTH_URL secret is required}"
-          : "${MAY_FIRST_HOST:?MAY_FIRST_ARTIFACT_HOST secret is required}"
-          : "${MAY_FIRST_USER:?MAY_FIRST_ARTIFACT_USER secret is required}"
-          : "${MAY_FIRST_PASSWORD:?MAY_FIRST_ARTIFACT_PASSWORD secret is required}"
-          : "${MAY_FIRST_ARTIFACT_DIR:?MAY_FIRST_ARTIFACT_DIR secret is required}"
+          npm run test:e2e:smoke -- --shard="${{ matrix.shard }}/${{ env.SE_E2E_SHARD_TOTAL }}"
 
-          artifacts=()
-          [[ -d se-frontend/test-results ]] && artifacts+=(se-frontend/test-results)
-          [[ -d se-frontend/e2e-report ]] && artifacts+=(se-frontend/e2e-report)
-          if [[ "${#artifacts[@]}" -eq 0 ]]; then
-            echo "No Playwright failure artifacts were produced."
-          fi
+      - name: Record merge trigger provenance
+        if: inputs.run_kind == 'merge' && matrix.shard == 1
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: printf 'Merge-triggered by %s at %s\n' "$SOURCE_REPOSITORY" "$SOURCE_SHA"
 
-          curl --fail --silent --show-error "$MAY_FIRST_AUTH_URL" \
-            -X POST \
-            --data-urlencode "user_name=$MAY_FIRST_USER" \
-            --data-urlencode "user_pass=$MAY_FIRST_PASSWORD" \
-            --data-urlencode 'action=grant'
-          sudo apt-get update
-          sudo apt-get install --yes sshpass
+      - name: Post E2E stack cleanup
+        if: always()
+        run: .github/scripts/ci-e2e-stack-cleanup.sh || true
 
-          export SSHPASS="$MAY_FIRST_PASSWORD"
-          remote_run_dir="${MAY_FIRST_ARTIFACT_DIR%/}/${GITHUB_RUN_ID}"
-          sshpass -e ssh -o StrictHostKeyChecking=no "$MAY_FIRST_USER@$MAY_FIRST_HOST" \
-            "mkdir -p '$remote_run_dir'"
-          if [[ "${#artifacts[@]}" -gt 0 ]]; then
-            archive="e2e-playwright-${GITHUB_RUN_ID}.tar.gz"
-            tar -czf "$archive" "${artifacts[@]}"
-            sshpass -e scp -o StrictHostKeyChecking=no "$archive" \
-              "$MAY_FIRST_USER@$MAY_FIRST_HOST:$remote_run_dir/$archive"
-            echo "Failure artifacts copied to May First run directory ${GITHUB_RUN_ID}."
-          fi
+      - name: Copy failure artifacts to May First
+        if: failure()
+        env:
+          MAY_FIRST_AUTH_URL: ${{ secrets.MAY_FIRST_ARTIFACT_AUTH_URL }}
+          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
+          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
+          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
+          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
+          ARTIFACT_LABEL: smoke-shard-${{ matrix.shard }}
+        run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
 
       - name: Send authorized failure email through existing May First transport
-        if: failure() && (github.ref_name == 'main' || inputs.run_kind == 'notification-soak') && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
+        if: failure() && matrix.shard == 1 && github.ref_name == 'main' && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
         env:
           MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
           MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
           MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
           MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
-          NOTIFICATION_SOAK: ${{ inputs.run_kind == 'notification-soak' && '1' || '0' }}
+          NOTIFICATION_SOAK: "0"
+        run: bash .github/scripts/e2e-ci-send-failure-email.sh
+
+  playwright-slow-invite-rate:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+        inputs.run_kind != 'pr-subset' &&
+        inputs.run_kind != 'notification-soak')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out E2E workflow and notification script
+        uses: actions/checkout@v4
+
+      - name: Verify notification failure handling without sending mail
+        run: python3 -m unittest discover -s .github/tests -v
+
+      - uses: ./.github/actions/e2e-playwright-setup
+        with:
+          forgejo_e2e_token: ${{ secrets.FORGEJO_E2E_TOKEN }}
+          e2e_workflow_branch: ${{ github.ref_name }}
+          run_kind: ${{ inputs.run_kind }}
+          frontend_branch: ${{ inputs.frontend_branch }}
+          backend_branch: ${{ inputs.backend_branch }}
+          integration_tests_branch: ${{ inputs.integration_tests_branch }}
+
+      - name: Run Playwright slow invite-rate job
+        working-directory: se-frontend
+        env:
+          CI: true
+          SE_E2E_STRIPE: "1"
+          SE_E2E_GUEST_CHECKOUT: "0"
+          SE_E2E_SLOW_JOB: "1"
+          ORG_INVITE_EMAIL_RATE_LIMIT_MAX: "10"
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_TEST_WEBHOOK_SECRET }}
+          SE_E2E_BACKEND_PORT: "8021"
+          SE_E2E_BACKEND_URL: http://127.0.0.1:8021
+          VITE_API_BASE_URL: http://127.0.0.1:8021
+          DEMO_SEED_PASSWORD: ${{ secrets.DEMO_SEED_PASSWORD }}
+          MARKETPLACE_PLATFORM_FEE_BPS: "500"
+          SE_BACKEND_DIR: ${{ github.workspace }}/se-backend
+          SE_INTEGRATION_TESTS_DIR: ${{ github.workspace }}/se-integration-tests
+        run: npm run test:e2e:slow
+
+      - name: Post E2E stack cleanup
+        if: always()
+        run: .github/scripts/ci-e2e-stack-cleanup.sh || true
+
+      - name: Copy failure artifacts to May First
+        if: failure()
+        env:
+          MAY_FIRST_AUTH_URL: ${{ secrets.MAY_FIRST_ARTIFACT_AUTH_URL }}
+          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
+          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
+          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
+          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
+          ARTIFACT_LABEL: slow-invite-rate
+        run: bash .github/scripts/e2e-ci-copy-failure-artifacts.sh
+
+      - name: Send authorized failure email through existing May First transport
+        if: failure() && github.ref_name == 'main' && (inputs.frontend_branch == '' || inputs.frontend_branch == 'main') && (inputs.backend_branch == '' || inputs.backend_branch == 'main') && (inputs.integration_tests_branch == '' || inputs.integration_tests_branch == 'main')
+        env:
+          MAY_FIRST_HOST: ${{ secrets.MAY_FIRST_ARTIFACT_HOST }}
+          MAY_FIRST_USER: ${{ secrets.MAY_FIRST_ARTIFACT_USER }}
+          MAY_FIRST_PASSWORD: ${{ secrets.MAY_FIRST_ARTIFACT_PASSWORD }}
+          MAY_FIRST_ARTIFACT_DIR: ${{ secrets.MAY_FIRST_ARTIFACT_DIR }}
+          NOTIFICATION_SOAK: "0"
+        run: bash .github/scripts/e2e-ci-send-failure-email.sh
+
+  e2e-aggregate:
+    needs:
+      - playwright-smoke
+      - playwright-slow-invite-rate
+    if: >-
+      always() &&
+      (github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' &&
+          inputs.run_kind != 'pr-subset' &&
+          inputs.run_kind != 'notification-soak'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require smoke shards and slow job green
+        env:
+          SMOKE: ${{ needs.playwright-smoke.result }}
+          SLOW: ${{ needs.playwright-slow-invite-rate.result }}
         run: |
           set -euo pipefail
-          : "${MAY_FIRST_HOST:?existing artifact host is required}"
-          : "${MAY_FIRST_USER:?existing artifact user is required}"
-          : "${MAY_FIRST_PASSWORD:?existing artifact credential is required}"
-          : "${MAY_FIRST_ARTIFACT_DIR:?existing artifact directory is required}"
-          [[ -f scripts/e2e-notify-failure.sh ]] || { echo '::error::Failure notification script is missing.'; exit 1; }
-          export SSHPASS="$MAY_FIRST_PASSWORD"
-          remote_run_dir="${MAY_FIRST_ARTIFACT_DIR%/}/${GITHUB_RUN_ID}"
-          printf -v remote_command 'GITHUB_REF_NAME=%q GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=cooperative-codebase/e2e GITHUB_RUN_ID=%q GITHUB_SHA=%q ALERT_EMAIL=aaron@cooperativecodebase.com E2E_NOTIFICATION_SOAK=%q SE_E2E_REPORT_DIR=%q bash -s' \
-            "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$NOTIFICATION_SOAK" "$remote_run_dir"
-          sshpass -e ssh -o StrictHostKeyChecking=yes "$MAY_FIRST_USER@$MAY_FIRST_HOST" \
-            "$remote_command" \
-            < scripts/e2e-notify-failure.sh
+          echo "playwright-smoke: ${SMOKE}"
+          echo "playwright-slow-invite-rate: ${SLOW}"
+          if [[ "${SMOKE}" != "success" || "${SLOW}" != "success" ]]; then
+            echo "::error::E2E aggregate failed (smoke=${SMOKE}, slow=${SLOW})."
+            exit 1
+          fi
 
   post-forgejo-pr-status:
-    needs: playwright-smoke
+    needs: playwright-pr-subset
     if: >-
       always() &&
       inputs.run_kind == 'pr-subset' &&
@@ -329,7 +326,7 @@ jobs:
           REPO: ${{ inputs.source_repository }}
           SHA: ${{ inputs.source_sha }}
           RUN_URL: https://github.com/cooperative-codebase/e2e/actions/runs/${{ github.run_id }}
-          RESULT: ${{ needs.playwright-smoke.result }}
+          RESULT: ${{ needs.playwright-pr-subset.result }}
         run: |
           set -euo pipefail
           : "${FORGEJO_E2E_TOKEN:?FORGEJO_E2E_TOKEN secret is required}"
@@ -338,14 +335,18 @@ jobs:
             *) STATE=failure ;;
           esac
           chmod +x .github/scripts/ci-post-forgejo-commit-status.sh
-          # 429-safe retries (same as se-frontend ci-post-forgejo-commit-status / integration status fan-out).
           .github/scripts/ci-post-forgejo-commit-status.sh \
             "${REPO}" "${SHA}" "${STATE}" "e2e-playwright" \
             "Playwright PR subset (${STATE})" "${RUN_URL}"
 
   record-run:
-    needs: playwright-smoke
-    if: always() && inputs.run_kind != 'pr-subset'
+    needs: e2e-aggregate
+    if: >-
+      always() &&
+      (github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' &&
+          inputs.run_kind != 'pr-subset' &&
+          inputs.run_kind != 'notification-soak'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -357,8 +358,8 @@ jobs:
 
       - name: Append run log and push
         env:
-          RUN_RESULT: ${{ needs.playwright-smoke.result }}
-          SMOKE_SCOPE: ${{ inputs.run_kind == 'notification-soak' && 'notification-soak' || 'full-smoke' }}
+          RUN_RESULT: ${{ needs.e2e-aggregate.result }}
+          SMOKE_SCOPE: full-smoke-sharded
         run: |
           set -euo pipefail
           git pull --ff-only origin main

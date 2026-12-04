@@ -38,7 +38,12 @@ build, but no Ubuntu 26.04 build. Before upgrading the runner image, check that
 the backend's pinned Python version is available for it in the
 [setup-python version manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json).
 
-Nightly and merge-triggered Playwright smoke for `se-frontend`. The test stack enables
+Nightly and merge-triggered Playwright smoke for `se-frontend` run as a **matrix** of
+`playwright-smoke` shards (`SE_E2E_SHARD_TOTAL`, default **4**) plus a parallel
+`playwright-slow-invite-rate` job (`e2e/slow/`, production invite limit). PR subset stays a
+single job. See `se-frontend/docs/testing/E2E_PLAYWRIGHT_IMPLEMENTATION_DECISIONS.md` § Parallel CI shards.
+
+The test stack enables
 guest checkout with `SE_E2E_GUEST_CHECKOUT=1` before public rollout. This does not change
 production or Early Access flags. Guest confirmation/recovery cases are independent, CI
 fails on missing guest/Stripe configuration, and a test that passes only on retry still

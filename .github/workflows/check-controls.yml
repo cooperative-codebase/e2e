@@ -15,4 +15,11 @@ jobs:
       - name: Check notification failure paths without sending mail
         run: python3 -m unittest discover -s .github/tests -v
       - name: Check shell syntax
-        run: bash -n scripts/e2e-notify-failure.sh
+        run: |
+          set -euo pipefail
+          bash -n scripts/e2e-notify-failure.sh
+          for script in .github/scripts/*.sh; do
+            bash -n "$script"
+          done
+      - name: Lint E2E nightly workflow hygiene
+        run: node .github/scripts/e2e-lint-nightly-workflow.mjs
