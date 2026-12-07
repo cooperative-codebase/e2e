@@ -44,6 +44,11 @@ on:
         description: se-integration-tests branch (empty = selected E2E branch, then main fallback).
         required: false
         type: string
+      pr_touched_e2e_specs:
+        description: Space-separated se-frontend e2e/**/*.spec.ts paths touched on the Forgejo PR.
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -121,6 +126,7 @@ jobs:
         working-directory: se-frontend
         env:
           CI: true
+          SE_E2E_PR_GATE_TOUCHED_SPECS: ${{ inputs.pr_touched_e2e_specs }}
           SE_E2E_STRIPE: "1"
           SE_E2E_GUEST_CHECKOUT: "0"
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
