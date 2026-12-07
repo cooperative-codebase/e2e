@@ -28,6 +28,10 @@ on:
         description: Commit SHA that requested a merge run.
         required: false
         type: string
+      source_pull_number:
+        description: Forgejo pull request number (scopes pr-subset concurrency per PR).
+        required: false
+        type: string
       frontend_branch:
         description: se-frontend branch (empty = selected E2E branch, then main fallback).
         required: false
@@ -46,7 +50,18 @@ permissions:
   actions: read
 
 concurrency:
-  group: e2e-playwright-${{ github.event_name == 'schedule' && 'nightly' || inputs.run_kind == 'merge' && 'merge' || inputs.run_kind == 'pr-subset' && 'pr-subset' || 'manual' }}
+  group: >-
+    ${{ github.event_name == 'schedule' && 'e2e-playwright-nightly'
+        || inputs.run_kind == 'merge' && 'e2e-playwright-merge'
+        || inputs.run_kind == 'pr-subset'
+        && format(
+          'e2e-playwright-pr-subset-{0}-{1}',
+          inputs.source_repository,
+          inputs.source_pull_number != '' && inputs.source_pull_number
+            || inputs.source_sha != '' && inputs.source_sha
+            || 'unscoped'
+        )
+        || 'e2e-playwright-manual' }}
   cancel-in-progress: ${{ inputs.run_kind == 'merge' || inputs.run_kind == 'pr-subset' }}
 
 env:
@@ -322,6 +337,10 @@ jobs:
           : "${FORGEJO_E2E_TOKEN:?FORGEJO_E2E_TOKEN secret is required}"
           case "${RESULT}" in
             success) STATE=success ;;
+            cancelled)
+              echo "Skipping Forgejo status: pr-subset run was cancelled (superseded by newer dispatch)."
+              exit 0
+              ;;
             *) STATE=failure ;;
           esac
           chmod +x .github/scripts/ci-post-forgejo-commit-status.sh
