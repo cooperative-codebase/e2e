@@ -68,8 +68,7 @@ and May First artifact secrets. See Forgejo `infrastructure/forgejo/ORG_ACTIONS_
 branch inputs plus `source_pull_number` for per-PR GitHub Actions concurrency (parallel PR gates;
 re-push on the same PR cancels only that PR's in-flight run). `e2e-nightly.yml` resolves the
 polyrepo feature branch (first non-`main` among inputs) and clones each Forgejo repo on that
-branch when it exists, else `main`. Runs `npm run test:e2e:pr-gate` (browse, auth,
-auth-redirects, checkout). Posts final commit status `e2e-playwright` on the PR head via Forgejo
+branch when it exists, else `main`. Runs `npm run test:e2e:pr-gate` (fixed browse/auth/auth-redirects/checkout specs plus any `e2e/**/*.spec.ts` files changed on the PR, passed as `pr_touched_e2e_specs`). Posts final commit status `e2e-playwright` on the PR head via Forgejo
 API when the job finishes (skipped when the run was cancelled as superseded; does not append
 `run-log.md`).
 
