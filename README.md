@@ -65,11 +65,13 @@ E2E requires `DEMO_SEED_PASSWORD`, `STRIPE_TEST_WEBHOOK_SECRET`, Forgejo clone, 
 and May First artifact secrets. See Forgejo `infrastructure/forgejo/ORG_ACTIONS_SECRETS.md`.
 
 **PR subset (`run_kind: pr-subset`):** Forgejo PR dispatches pass the PR `head_ref` on all three
-branch inputs; `e2e-nightly.yml` resolves the polyrepo feature branch (first non-`main` among
-inputs) and clones each Forgejo repo on that branch when it exists, else `main`. Runs
-`npm run test:e2e:pr-gate` (browse,
-auth, auth-redirects, checkout). Posts final commit status `e2e-playwright` on the PR head via
-Forgejo API (does not append `run-log.md`).
+branch inputs plus `source_pull_number` for per-PR GitHub Actions concurrency (parallel PR gates;
+re-push on the same PR cancels only that PR's in-flight run). `e2e-nightly.yml` resolves the
+polyrepo feature branch (first non-`main` among inputs) and clones each Forgejo repo on that
+branch when it exists, else `main`. Runs `npm run test:e2e:pr-gate` (browse, auth,
+auth-redirects, checkout). Posts final commit status `e2e-playwright` on the PR head via Forgejo
+API when the job finishes (skipped when the run was cancelled as superseded; does not append
+`run-log.md`).
 
 Failed runs rely on **GitHub Actions notifications** (watch the `e2e` repo). Failure
 Playwright traces still copy to the May First artifact path on job failure (see workflow
