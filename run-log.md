@@ -600,3 +600,4 @@
 2026-12-15T07:21:29Z	failure	full-e2e-sharded	49486065638
 2026-12-16T04:55:44Z	failure	full-e2e-sharded	49719683611
 2026-12-16T19:52:00Z	failure	full-e2e-sharded	49888040453
+2026-12-17T16:18:49Z	failure	full-e2e-sharded	50097439197
